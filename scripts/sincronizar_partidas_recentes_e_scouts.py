@@ -393,7 +393,19 @@ def sincronizar_partidas(dias_retroativos: int = 14):
                 estadio = venue.get("fullName", "Estádio Principal")
                 cidade = venue.get("address", {}).get("city", "Brasil")
 
-                horario = ev.get("date", "")[11:16] or "20:00"
+                raw_date = ev.get("date", "")
+                horario = "20:00"
+                data_jogo_iso = data_iso
+                ano_jogo = ano_partida
+                if raw_date:
+                    try:
+                        dt_utc = datetime.datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                        dt_brt = dt_utc.astimezone(datetime.timezone(datetime.timedelta(hours=-3)))
+                        horario = dt_brt.strftime("%H:%M")
+                        data_jogo_iso = dt_brt.strftime("%Y-%m-%d")
+                        ano_jogo = dt_brt.year
+                    except Exception:
+                        horario = raw_date[11:16] or "20:00"
 
                 competitors = comps.get("competitors", [])
                 mandante_raw, visitante_raw = None, None
@@ -473,7 +485,7 @@ def sincronizar_partidas(dias_retroativos: int = 14):
                             campeonato, formato, fase
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """, (
-                        id_partida, ano_partida, "Rodada Regular", data_iso, horario,
+                        id_partida, ano_jogo, "Rodada Regular", data_jogo_iso, horario,
                         estadio, cidade, "BR", mandante, visitante, gm, gv, placar, vencedor,
                         liga["campeonato"], liga["formato"], "Fase Regular"
                     ))
