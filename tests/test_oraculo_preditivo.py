@@ -90,3 +90,57 @@ def test_monte_carlo_jogo_a_jogo_soma_zero_e_criterio_cbf():
     by_name = {x["clube"]: x for x in res}
     assert by_name["Time B"]["pontos_projetados"] > by_name["Time A"]["pontos_projetados"] - 0.5
     assert by_name["Time B"]["prob_z4_pct"] < by_name["Time A"]["prob_z4_pct"]
+
+
+def test_converter_utc_para_brt_virada_de_dia():
+    from backend.motor_oraculo_preditivo import converter_utc_para_brt
+
+    res = converter_utc_para_brt("2026-12-03T00:30:00Z")
+    assert res["data_iso"] == "2026-12-02"
+    assert res["data_br"] == "02/12"
+    assert res["horario"] == "21:30"
+    assert res["label_brt"] == "02/12 às 21:30 BRT"
+
+    res_tarde = converter_utc_para_brt("2026-12-02T19:00:00Z")
+    assert res_tarde["data_iso"] == "2026-12-02"
+    assert res_tarde["horario"] == "16:00"
+
+    assert converter_utc_para_brt("")["horario"] == ""
+    assert converter_utc_para_brt("data-invalida")["horario"] == ""
+
+
+def test_simulador_interativo_rodada_e_comparar_percentis():
+    client = app.test_client()
+
+    # 1. Simulador interativo POST com palpite fixo
+    r_win = client.post(
+        "/api/oraculo-preditivo/simular-campeonato",
+        json={"palpites": {"Grêmio__Mirassol": "1"}},
+    )
+    assert r_win.status_code == 200
+    d_win = r_win.get_json()
+    assert d_win["sucesso"] is True
+    by_c_win = {x["clube"]: x for x in d_win["projecao"]}
+
+    r_loss = client.post(
+        "/api/oraculo-preditivo/simular-campeonato",
+        json={"palpites": {"Grêmio__Mirassol": "2"}},
+    )
+    assert r_loss.status_code == 200
+    by_c_loss = {x["clube"]: x for x in r_loss.get_json()["projecao"]}
+    if d_win.get("jogos_futuros_usados", 0) > 0:
+        assert by_c_win["Grêmio"]["prob_z4_pct"] < by_c_loss["Grêmio"]["prob_z4_pct"]
+
+    # 2. Comparador 1x1 & Percentis por Posição
+    r_at = client.get("/api/metricas-avancadas/econometria/atletas?limite=2")
+    assert r_at.status_code == 200
+    rk = r_at.get_json().get("ranking") or []
+    assert len(rk) >= 2
+    r_cmp = client.get(
+        f"/api/metricas-avancadas/econometria/comparar-percentis?atleta_a={rk[0]['atleta_id_canonico']}&atleta_b={rk[1]['atleta_id_canonico']}"
+    )
+    assert r_cmp.status_code == 200
+    d_cmp = r_cmp.get_json()
+    assert d_cmp["sucesso"] is True
+    assert len(d_cmp["metricas"]) == 10
+    assert 1 <= d_cmp["metricas"][0]["percentil_a"] <= 99

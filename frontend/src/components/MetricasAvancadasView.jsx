@@ -53,6 +53,33 @@ export default function MetricasAvancadasView({ darkMode }) {
   const [simDados, setSimDados] = useState(null);
   const [loadingSim, setLoadingSim] = useState(false);
 
+  // Comparador 1x1 & Percentis por Posição
+  const [cmpAtletaA, setCmpAtletaA] = useState('');
+  const [cmpAtletaB, setCmpAtletaB] = useState('');
+  const [cmpDados, setCmpDados] = useState(null);
+  const [loadingCmp, setLoadingCmp] = useState(false);
+
+  useEffect(() => {
+    if (econAtletas.length >= 2 && !cmpAtletaA && !cmpAtletaB) {
+      setCmpAtletaA(String(econAtletas[0].atleta_id_canonico));
+      setCmpAtletaB(String(econAtletas[1].atleta_id_canonico));
+    }
+  }, [econAtletas, cmpAtletaA, cmpAtletaB]);
+
+  useEffect(() => {
+    if (activeSubTab !== 'econometria' || !cmpAtletaA) return;
+    setLoadingCmp(true);
+    const qs = new URLSearchParams({ atleta_a: cmpAtletaA });
+    if (cmpAtletaB) qs.set('atleta_b', cmpAtletaB);
+    fetch(`/api/metricas-avancadas/econometria/comparar-percentis?${qs.toString()}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.sucesso) setCmpDados(d);
+        setLoadingCmp(false);
+      })
+      .catch(() => setLoadingCmp(false));
+  }, [activeSubTab, cmpAtletaA, cmpAtletaB]);
+
   // 1. Carregar metadados + lista dos 20 clubes para filtros
   useEffect(() => {
     fetch('/api/metricas-avancadas/meta')
@@ -1444,6 +1471,106 @@ export default function MetricasAvancadasView({ darkMode }) {
             ) : (
               <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
                 Selecione um atleta elegível acima para ver os perfis mais parecidos.
+              </div>
+            )}
+          </div>
+
+          {/* COMPARADOR 1x1 & PERCENTIS POR POSIÇÃO */}
+          <div className="soft-card" style={{ padding: '18px 20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                  Comparador 1×1 &amp; Percentis por Posição (Por 90 min)
+                </h2>
+                <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
+                  Compara dois jogadores lado a lado com percentil (P1–P99) calculado apenas contra atletas da mesma posição (mín. 270 min).
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  value={cmpAtletaA}
+                  onChange={(e) => setCmpAtletaA(e.target.value)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-control)',
+                    backgroundColor: 'var(--surface-raised)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.8rem',
+                    fontWeight: 700
+                  }}
+                >
+                  {econAtletas.map((a) => (
+                    <option key={a.atleta_id_canonico} value={a.atleta_id_canonico}>
+                      A: {a.nome} ({a.clube_sigla || a.clube_nome})
+                    </option>
+                  ))}
+                </select>
+                <span className="font-mono" style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)' }}>×</span>
+                <select
+                  value={cmpAtletaB}
+                  onChange={(e) => setCmpAtletaB(e.target.value)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-control)',
+                    backgroundColor: 'var(--surface-raised)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.8rem',
+                    fontWeight: 700
+                  }}
+                >
+                  {econAtletas.map((a) => (
+                    <option key={a.atleta_id_canonico} value={a.atleta_id_canonico}>
+                      B: {a.nome} ({a.clube_sigla || a.clube_nome})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {loadingCmp ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)' }}>Calculando percentis por posição...</div>
+            ) : cmpDados?.metricas?.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 150px 1fr', gap: '12px', padding: '8px 10px', borderBottom: '1px solid var(--border-subtle)', fontSize: '0.78rem', fontWeight: 700 }}>
+                  <div style={{ color: 'var(--accent-olive, #5A673E)' }}>
+                    {cmpDados.atleta_a?.nome} • {cmpDados.atleta_a?.macro_posicao} ({cmpDados.atleta_a?.coorte_posicao_n || 0} na coorte)
+                  </div>
+                  <div style={{ textAlign: 'center', color: 'var(--text-muted)' }}>Métrica (p90)</div>
+                  <div style={{ textAlign: 'right', color: 'var(--accent-terracotta, #85573B)' }}>
+                    {cmpDados.atleta_b ? `${cmpDados.atleta_b.nome} • ${cmpDados.atleta_b.macro_posicao} (${cmpDados.atleta_b.coorte_posicao_n || 0} na coorte)` : '—'}
+                  </div>
+                </div>
+                {cmpDados.metricas.map((m) => (
+                  <div key={m.chave} style={{ display: 'grid', gridTemplateColumns: '1fr 150px 1fr', alignItems: 'center', gap: '12px', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--surface-raised)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span className="font-mono" style={{ fontSize: '0.76rem', fontWeight: 700, minWidth: '42px', color: m.lider === 'A' ? 'var(--positive)' : 'var(--text-primary)' }}>
+                        {m.p90_a.toFixed(2)}
+                      </span>
+                      <div style={{ flex: 1, height: '8px', borderRadius: '999px', backgroundColor: 'var(--border-subtle)', overflow: 'hidden' }}>
+                        <div style={{ width: `${m.percentil_a}%`, height: '100%', backgroundColor: 'var(--accent-olive, #5A673E)', borderRadius: '999px' }} />
+                      </div>
+                      <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', minWidth: '30px', textAlign: 'right' }}>P{m.percentil_a}</span>
+                    </div>
+                    <div style={{ textAlign: 'center', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)' }}>{m.label}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)', minWidth: '30px' }}>
+                        {m.percentil_b != null ? `P${m.percentil_b}` : '—'}
+                      </span>
+                      <div style={{ flex: 1, height: '8px', borderRadius: '999px', backgroundColor: 'var(--border-subtle)', overflow: 'hidden', display: 'flex', justifyContent: 'flex-end' }}>
+                        <div style={{ width: `${m.percentil_b || 0}%`, height: '100%', backgroundColor: 'var(--accent-terracotta, #85573B)', borderRadius: '999px' }} />
+                      </div>
+                      <span className="font-mono" style={{ fontSize: '0.76rem', fontWeight: 700, minWidth: '42px', textAlign: 'right', color: m.lider === 'B' ? 'var(--positive)' : 'var(--text-primary)' }}>
+                        {m.p90_b != null ? m.p90_b.toFixed(2) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ padding: '16px', color: 'var(--text-muted)', fontSize: '0.82rem' }}>
+                Selecione dois atletas acima para comparar taxas por 90 minutos e percentis por posição.
               </div>
             )}
           </div>

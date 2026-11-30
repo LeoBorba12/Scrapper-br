@@ -482,3 +482,121 @@ def calcular_jogadores_similares(
         "similares": similares[:limite],
         "total_comparados": len(validos) - 1,
     }
+
+
+_METRICAS_PERCENTIS_1V1 = [
+    ("npxg", "npxG / 90"),
+    ("xa", "xA / 90"),
+    ("sca", "SCA / 90"),
+    ("passes_progressivos", "Passes Prog. / 90"),
+    ("conducoes_progressivas", "Conduções Prog. / 90"),
+    ("passes_decisivos", "Passes Decisivos / 90"),
+    ("passes_terco_final", "Passes 3º Final / 90"),
+    ("dribles_certos", "Dribles Certos / 90"),
+    ("recuperacoes", "Recuperações / 90"),
+    ("duelos_aereos_ganhos", "Duelos Aéreos / 90"),
+]
+
+
+def calcular_percentis_comparacao(
+    atleta_a_id: int,
+    atleta_b_id: Optional[int],
+    registros: List[Dict[str, Any]],
+    min_minutos: int = 270,
+) -> Dict[str, Any]:
+    """
+    Calcula taxas por 90 min e percentis por macro-posição (0-100) para comparação 1x1 de atletas.
+    """
+    por_id = {}
+    coorte_por_pos: Dict[str, List[Dict[str, Any]]] = {}
+    todos_elegiveis = []
+
+    for r in registros:
+        mins = float(r.get("minutos") or 0.0)
+        if mins <= 0:
+            continue
+        aid = int(r.get("atleta_id_canonico") or 0)
+        fator = max(mins / 90.0, 0.1)
+        macro = classificar_macro_posicao(r.get("posicao") or "")
+        item = {
+            "atleta_id_canonico": aid,
+            "nome": r.get("nome"),
+            "clube_nome": r.get("clube_nome"),
+            "clube_sigla": r.get("clube_sigla"),
+            "posicao": r.get("posicao") or macro,
+            "macro_posicao": macro,
+            "idade": int(r["idade"]) if r.get("idade") else None,
+            "minutos": int(mins),
+            "p90": {k: float(r.get(k) or 0.0) / fator for k, _ in _METRICAS_PERCENTIS_1V1},
+        }
+        por_id[aid] = item
+        if mins >= min_minutos:
+            todos_elegiveis.append(item)
+            coorte_por_pos.setdefault(macro, []).append(item)
+
+    a_item = por_id.get(int(atleta_a_id))
+    b_item = por_id.get(int(atleta_b_id)) if atleta_b_id else None
+    if not a_item:
+        return {"erro": "Atleta A não encontrado.", "metricas": []}
+
+    def _percentil_no_grupo(valor: float, chave: str, macro: str) -> Tuple[int, int]:
+        grupo = coorte_por_pos.get(macro) or []
+        if len(grupo) < 5:
+            grupo = todos_elegiveis
+        if not grupo:
+            return 50, 0
+        menores_ou_iguais = sum(1 for g in grupo if g["p90"][chave] <= valor)
+        pct = int(round((menores_ou_iguais / len(grupo)) * 100.0))
+        return max(1, min(99, pct)), len(grupo)
+
+    metricas_out = []
+    coorte_a_n = 0
+    coorte_b_n = 0
+    for chave, label in _METRICAS_PERCENTIS_1V1:
+        val_a = a_item["p90"][chave]
+        pct_a, n_a = _percentil_no_grupo(val_a, chave, a_item["macro_posicao"])
+        coorte_a_n = max(coorte_a_n, n_a)
+
+        val_b = b_item["p90"][chave] if b_item else None
+        pct_b, n_b = _percentil_no_grupo(val_b, chave, b_item["macro_posicao"]) if b_item and val_b is not None else (None, 0)
+        coorte_b_n = max(coorte_b_n, n_b)
+
+        lider = None
+        if val_b is not None:
+            if round(val_a, 2) > round(val_b, 2):
+                lider = "A"
+            elif round(val_b, 2) > round(val_a, 2):
+                lider = "B"
+            else:
+                lider = "EMPATE"
+
+        metricas_out.append({
+            "chave": chave,
+            "label": label,
+            "p90_a": round(val_a, 2),
+            "percentil_a": pct_a,
+            "p90_b": round(val_b, 2) if val_b is not None else None,
+            "percentil_b": pct_b,
+            "lider": lider,
+        })
+
+    def _resumo(item, coorte_n):
+        if not item:
+            return None
+        return {
+            "atleta_id_canonico": item["atleta_id_canonico"],
+            "nome": item["nome"],
+            "clube_nome": item["clube_nome"],
+            "clube_sigla": item["clube_sigla"],
+            "posicao": item["posicao"],
+            "macro_posicao": item["macro_posicao"],
+            "idade": item["idade"],
+            "minutos": item["minutos"],
+            "coorte_posicao_n": coorte_n,
+        }
+
+    return {
+        "atleta_a": _resumo(a_item, coorte_a_n),
+        "atleta_b": _resumo(b_item, coorte_b_n),
+        "metricas": metricas_out,
+    }

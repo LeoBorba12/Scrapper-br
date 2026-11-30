@@ -956,6 +956,68 @@ def get_econometria_similares():
         conn.close()
 
 
+@metricas_avancadas_bp.route('/api/metricas-avancadas/econometria/comparar-percentis', methods=['GET'])
+def get_econometria_comparar_percentis():
+    atleta_a = request.args.get('atleta_a', type=int)
+    atleta_b = request.args.get('atleta_b', type=int)
+    if not atleta_a:
+        return jsonify({"sucesso": False, "erro": "Informe atleta_a."}), 400
+
+    min_minutos = max(90, request.args.get('min_minutos', default=270, type=int))
+    try:
+        from backend.motor_econometrico import calcular_percentis_comparacao
+    except ImportError:
+        from motor_econometrico import calcular_percentis_comparacao
+
+    conn = get_readonly_db()
+    c = conn.cursor()
+    try:
+        c.execute("""
+            SELECT
+                m.atleta_id_canonico,
+                COALESCE(j.nome_exibicao, j.apelido, j.nome_completo, 'Atleta #' || m.atleta_id_canonico) as nome,
+                COALESCE(j.posicao, 'Atacante') as posicao,
+                m.clube_id_canonico,
+                COALESCE(c.nome, 'Clube #' || m.clube_id_canonico) as clube_nome,
+                COALESCE(c.sigla, '') as clube_sigla,
+                je.idade as idade,
+                m.minutos,
+                m.npxg,
+                m.xa,
+                m.sca,
+                m.passes_progressivos,
+                COALESCE(pg.conducoes_progressivas, 0) as conducoes_progressivas,
+                COALESCE(pg.passes_decisivos, 0) as passes_decisivos,
+                COALESCE(pg.passes_terco_final, 0) as passes_terco_final,
+                COALESCE(pg.dribles_certos, 0) as dribles_certos,
+                COALESCE(pg.recuperacoes, 0) as recuperacoes,
+                COALESCE(pg.duelos_aereos_ganhos, 0) as duelos_aereos_ganhos
+            FROM metrica_atleta_avancada_2026 m
+            LEFT JOIN metrica_atleta_progressao_2026 pg ON m.atleta_id_canonico = pg.atleta_id_canonico
+            LEFT JOIN jogadores j ON m.atleta_id_canonico = j.id_jogador
+            LEFT JOIN jogadores_estatisticas je ON m.atleta_id_canonico = je.id_jogador
+            LEFT JOIN dim_clube c ON m.clube_id_canonico = c.clube_id
+            WHERE m.minutos > 0;
+        """)
+        rows = [dict(r) for r in c.fetchall()]
+        res = calcular_percentis_comparacao(
+            atleta_a_id=atleta_a,
+            atleta_b_id=atleta_b,
+            registros=rows,
+            min_minutos=min_minutos,
+        )
+        return jsonify({
+            "sucesso": True,
+            "metadados": build_metadata({
+                "metodo": "Percentis por macro-posição sobre 10 taxas por 90 minutos",
+                "min_minutos": min_minutos,
+            }),
+            **res,
+        })
+    finally:
+        conn.close()
+
+
 # -------------------------------------------------------------
 # 12. EVOLUÇÃO DA TABELA POR JOGO (SÉRIE A 2026)
 # -------------------------------------------------------------

@@ -293,19 +293,43 @@ def listar_clubes_oraculo():
         except sqlite3.OperationalError:
             elencos = {}
 
-        # Próximos confrontos da rodada (ou mais recentes da Série A 2026)
-        jogos_sugeridos = [
-            dict(r)
-            for r in c.execute(
-                """
-                SELECT id_partida, data, mandante, visitante, rodada
-                FROM partidas
-                WHERE campeonato LIKE '%Série A%' AND ano = 2026
-                ORDER BY CASE WHEN gols_mandante IS NULL THEN 0 ELSE 1 END, data DESC
-                LIMIT 6;
-                """
-            ).fetchall()
-        ]
+        # Próximos confrontos da rodada (prioriza agenda futura em BRT; fallback no SQLite)
+        norm_to_clube = {}
+        for clb_row in clubes:
+            nome_clb = clb_row["clube"]
+            import unicodedata
+            s = unicodedata.normalize("NFKD", nome_clb.strip().lower())
+            s = "".join(ch for ch in s if not unicodedata.combining(ch))
+            norm_to_clube[s] = nome_clb
+
+        jogos_futuros_brt = _obter_jogos_futuros_serie_a(norm_to_clube)
+        if jogos_futuros_brt:
+            jogos_sugeridos = [
+                {
+                    "id_partida": jf.get("id_partida"),
+                    "data": jf.get("data") or "",
+                    "data_br": jf.get("data_br") or "",
+                    "horario": jf.get("horario_brt") or "",
+                    "label_brt": jf.get("label_brt") or "",
+                    "mandante": jf["mandante"],
+                    "visitante": jf["visitante"],
+                    "rodada": jf.get("rodada"),
+                }
+                for jf in jogos_futuros_brt[:10]
+            ]
+        else:
+            jogos_sugeridos = [
+                dict(r)
+                for r in c.execute(
+                    """
+                    SELECT id_partida, data, COALESCE(horario, '') AS horario, mandante, visitante, rodada
+                    FROM partidas
+                    WHERE campeonato LIKE '%Série A%' AND ano = 2026
+                    ORDER BY CASE WHEN gols_mandante IS NULL THEN 0 ELSE 1 END, data DESC
+                    LIMIT 6;
+                    """
+                ).fetchall()
+            ]
 
         # Suspensões automáticas detectadas por cartões (Série A 2026)
         suspensos_por_clube = {}
@@ -447,6 +471,11 @@ def _obter_jogos_futuros_serie_a(norm_to_clube: dict) -> list:
         return aliases.get(s, s)
 
     try:
+        from backend.motor_oraculo_preditivo import converter_utc_para_brt
+    except ImportError:
+        from motor_oraculo_preditivo import converter_utc_para_brt
+
+    try:
         req = urllib.request.Request(
             "https://www.fotmob.com/api/data/leagues?id=268",
             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.fotmob.com/"},
@@ -462,7 +491,17 @@ def _obter_jogos_futuros_serie_a(norm_to_clube: dict) -> list:
             hm = norm_to_clube.get(_norm_local((m.get("home") or {}).get("name")))
             aw = norm_to_clube.get(_norm_local((m.get("away") or {}).get("name")))
             if hm and aw and hm != aw:
-                jogos.append({"mandante": hm, "visitante": aw, "rodada": m.get("round")})
+                brt = converter_utc_para_brt(st.get("utcTime"))
+                jogos.append({
+                    "id_partida": m.get("id"),
+                    "mandante": hm,
+                    "visitante": aw,
+                    "rodada": m.get("round"),
+                    "data": brt["data_iso"],
+                    "data_br": brt["data_br"],
+                    "horario_brt": brt["horario"],
+                    "label_brt": brt["label_brt"],
+                })
         if jogos:
             _FUTUROS_CACHE["ts"] = agora
             _FUTUROS_CACHE["jogos"] = jogos
@@ -471,8 +510,13 @@ def _obter_jogos_futuros_serie_a(norm_to_clube: dict) -> list:
         return list(_FUTUROS_CACHE["jogos"])
 
 
-@oraculo_preditivo_bp.route("/api/oraculo-preditivo/simular-campeonato", methods=["GET"])
+@oraculo_preditivo_bp.route("/api/oraculo-preditivo/simular-campeonato", methods=["GET", "POST"])
 def simular_campeonato_api():
+    palpites = {}
+    if request.method == "POST":
+        body = request.get_json(force=True, silent=True) or {}
+        if isinstance(body.get("palpites"), dict):
+            palpites = body["palpites"]
     try:
         from backend.motor_oraculo_preditivo import (
             simular_campeonato_monte_carlo,
@@ -576,6 +620,7 @@ def simular_campeonato_api():
 
         jogos_futuros_brutos = _obter_jogos_futuros_serie_a(norm_to_clube)
         jogos_futuros = []
+        confrontos_rodada = []
         for jf in jogos_futuros_brutos:
             hm = jf["mandante"]
             aw = jf["visitante"]
@@ -591,11 +636,27 @@ def simular_campeonato_api():
                 forma_m=_calcular_forma_recente_5(c, hm),
                 forma_v=_calcular_forma_recente_5(c, aw),
             )
+            chave = f"{hm}__{aw}"
+            res_fixo = (palpites.get(chave) or "").strip().upper()
             jogos_futuros.append({
                 "mandante": hm,
                 "visitante": aw,
                 "lambda_mandante": sim_p["lambda_mandante"],
                 "lambda_visitante": sim_p["lambda_visitante"],
+                "resultado_fixo": res_fixo if res_fixo in ("1", "X", "2") else None,
+            })
+            probs = sim_p["probabilidades"]
+            confrontos_rodada.append({
+                "chave": chave,
+                "mandante": hm,
+                "visitante": aw,
+                "rodada": jf.get("rodada"),
+                "data_br": jf.get("data_br") or "",
+                "horario_brt": jf.get("horario_brt") or "",
+                "prob_mandante": probs["prob_mandante"],
+                "prob_empate": probs["prob_empate"],
+                "prob_visitante": probs["prob_visitante"],
+                "resultado_fixo": res_fixo if res_fixo in ("1", "X", "2") else None,
             })
 
         n_sim = 2500
@@ -605,6 +666,7 @@ def simular_campeonato_api():
             "simulacoes": n_sim,
             "metodo": "dixon_coles_jogo_a_jogo" if jogos_futuros else "forca_discreta",
             "jogos_futuros_usados": len(jogos_futuros),
+            "confrontos_rodada": confrontos_rodada,
             "projecao": projecao,
         })
     finally:

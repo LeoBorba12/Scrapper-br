@@ -74,6 +74,8 @@ export default function OraculoPreditivoView() {
   const [loadingSim, setLoadingSim] = useState(false);
 
   const [projecaoCamp, setProjecaoCamp] = useState([]);
+  const [confrontosRodada, setConfrontosRodada] = useState([]);
+  const [palpitesRodada, setPalpitesRodada] = useState({});
   const [campMeta, setCampMeta] = useState({ simulacoes: 2500, metodo: 'dixon_coles_jogo_a_jogo', jogosFuturos: 0 });
   const [backtest, setBacktest] = useState([]);
   const [loadingCamp, setLoadingCamp] = useState(false);
@@ -135,6 +137,7 @@ export default function OraculoPreditivoView() {
       .then((d) => {
         if (d.sucesso) {
           setProjecaoCamp(d.projecao || []);
+          setConfrontosRodada(d.confrontos_rodada || []);
           setCampMeta({
             simulacoes: d.simulacoes || 2500,
             metodo: d.metodo || 'forca_discreta',
@@ -145,6 +148,33 @@ export default function OraculoPreditivoView() {
       })
       .catch(() => setLoadingCamp(false));
   }, [subTab, projecaoCamp.length]);
+
+  const atualizarPalpiteRodada = (chave, valor) => {
+    const proximo = chave === '__reset__' ? {} : { ...palpitesRodada };
+    if (chave !== '__reset__') {
+      if (proximo[chave] === valor || !valor) {
+        delete proximo[chave];
+      } else {
+        proximo[chave] = valor;
+      }
+    }
+    setPalpitesRodada(proximo);
+    setLoadingCamp(true);
+    fetch('/api/oraculo-preditivo/simular-campeonato', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ palpites: proximo }),
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.sucesso) {
+          setProjecaoCamp(d.projecao || []);
+          setConfrontosRodada(d.confrontos_rodada || []);
+        }
+        setLoadingCamp(false);
+      })
+      .catch(() => setLoadingCamp(false));
+  };
 
   const toggleDesfalque = (lado, idJogador) => {
     if (lado === 'M') {
@@ -285,8 +315,9 @@ export default function OraculoPreditivoView() {
                       fontWeight: 600,
                       cursor: 'pointer'
                     }}
+                    title={j.label_brt || j.data || ''}
                   >
-                    {j.mandante} × {j.visitante}
+                    {j.mandante} × {j.visitante}{j.data_br && j.horario ? ` (${j.data_br} ${j.horario})` : ''}
                   </button>
                 ))}
               </div>
@@ -629,6 +660,83 @@ export default function OraculoPreditivoView() {
           <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 14px 0' }}>
             Simula cada partida restante pelo modelo <strong>Dixon-Coles</strong> (com mando de campo e soma zero) e ordena a tabela pelos critérios oficiais da CBF (Pontos, Vitórias, Saldo de Gols e Gols Pró).
           </p>
+          {confrontosRodada.length > 0 && (
+            <div style={{ marginBottom: '16px', padding: '12px 14px', borderRadius: '8px', backgroundColor: 'var(--surface-raised)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                <div>
+                  <strong style={{ fontSize: '0.84rem', color: 'var(--text-primary)' }}>
+                    Simulador Interativo da Rodada (&ldquo;E se...?&rdquo;)
+                  </strong>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: '8px' }}>
+                    Fixe resultados (Mandante / Empate / Visitante) e recalcule o Z-4 e a tabela na hora.
+                  </span>
+                </div>
+                {Object.keys(palpitesRodada).length > 0 && (
+                  <button
+                    onClick={() => {
+                      setPalpitesRodada({});
+                      atualizarPalpiteRodada('__reset__', null);
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '4px',
+                      border: '1px solid var(--border-subtle)',
+                      backgroundColor: 'var(--surface-card)',
+                      color: 'var(--text-secondary)',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Limpar palpites ({Object.keys(palpitesRodada).length})
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '8px' }}>
+                {confrontosRodada.map((cf) => {
+                  const sel = palpitesRodada[cf.chave] || '';
+                  return (
+                    <div key={cf.chave} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--surface-card)', border: '1px solid var(--border-subtle)' }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {cf.mandante} × {cf.visitante}
+                        </div>
+                        <div className="font-mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                          {cf.data_br && cf.horario_brt ? `${cf.data_br} ${cf.horario_brt} • ` : ''}{cf.prob_mandante}% / {cf.prob_empate}% / {cf.prob_visitante}%
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                        {[
+                          { k: '1', label: 'M' },
+                          { k: 'X', label: 'E' },
+                          { k: '2', label: 'V' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.k}
+                            onClick={() => atualizarPalpiteRodada(cf.chave, opt.k)}
+                            className="font-mono"
+                            style={{
+                              width: '26px',
+                              height: '26px',
+                              borderRadius: '4px',
+                              border: `1px solid ${sel === opt.k ? 'var(--accent)' : 'var(--border-subtle)'}`,
+                              backgroundColor: sel === opt.k ? 'var(--accent)' : 'var(--surface-raised)',
+                              color: sel === opt.k ? 'var(--accent-foreground)' : 'var(--text-secondary)',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           {loadingCamp ? (
             <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>Executando {campMeta.simulacoes.toLocaleString('pt-BR')} simulações Monte Carlo...</div>
           ) : (

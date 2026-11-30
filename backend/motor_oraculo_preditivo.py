@@ -12,9 +12,39 @@ Metodologias integradas:
 6. Incerteza estilo Glicko-2 + Conformal Prediction
 7. Prior Estrutural Econômico (Orçamento/IBGE/SAF) + Monte Carlo de Campeonato
 """
+from datetime import datetime, timedelta, timezone
 import math
 import random
 from typing import Any, Dict, List, Optional, Tuple
+
+BRT_TZ = timezone(timedelta(hours=-3))
+
+
+def converter_utc_para_brt(utc_iso: Optional[str]) -> Dict[str, str]:
+    """
+    Converte timestamp ISO UTC (ex: '2026-12-03T00:30:00Z') para Horário de Brasília (UTC-3),
+    preservando virada de dia (00:30 UTC -> 21:30 BRT do dia anterior).
+    """
+    raw = (utc_iso or "").strip()
+    if not raw:
+        return {"data_iso": "", "data_br": "", "horario": "", "label_brt": ""}
+    try:
+        iso_norm = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(iso_norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_brt = dt.astimezone(BRT_TZ)
+        data_iso = dt_brt.strftime("%Y-%m-%d")
+        data_br = dt_brt.strftime("%d/%m")
+        horario = dt_brt.strftime("%H:%M")
+        return {
+            "data_iso": data_iso,
+            "data_br": data_br,
+            "horario": horario,
+            "label_brt": f"{data_br} às {horario} BRT",
+        }
+    except Exception:
+        return {"data_iso": "", "data_br": "", "horario": "", "label_brt": ""}
 
 
 def _dixon_coles_matriz(lh: float, la: float, rho: float = -0.06) -> Dict[str, Any]:
@@ -427,16 +457,21 @@ def simular_campeonato_monte_carlo(
             "p_emp": p_emp,
         }
 
-    # Pré-computa CDFs Dixon-Coles para os confrontos futuros conhecidos
+    # Pré-computa CDFs Dixon-Coles (ou resultado fixo "1"/"X"/"2") para os confrontos futuros conhecidos
     cdfs_futuros = []
+    fixos_futuros = []
     jogos_agendados_por_clube = {nome: 0 for nome in clubes_validos}
     for jf in (jogos_futuros or []):
         m = jf.get("mandante")
         v = jf.get("visitante")
         if m in clubes_validos and v in clubes_validos and m != v:
-            lh = float(jf.get("lambda_mandante") or 1.38)
-            la = float(jf.get("lambda_visitante") or 1.00)
-            cdfs_futuros.append((m, v, _dixon_coles_cdf(lh, la)))
+            fixo = (jf.get("resultado_fixo") or "").strip().upper()
+            if fixo in ("1", "X", "2"):
+                fixos_futuros.append((m, v, fixo))
+            else:
+                lh = float(jf.get("lambda_mandante") or 1.38)
+                la = float(jf.get("lambda_visitante") or 1.00)
+                cdfs_futuros.append((m, v, _dixon_coles_cdf(lh, la)))
             jogos_agendados_por_clube[m] += 1
             jogos_agendados_por_clube[v] += 1
 
@@ -445,6 +480,28 @@ def simular_campeonato_monte_carlo(
             nome: [st["pts"], st["vit"], st["sg"], st["gp"]]
             for nome, st in base_estado.items()
         }
+
+        # 0. Resultados fixados manualmente pelo usuário ("E se...?")
+        for m, v, fixo in fixos_futuros:
+            sm = sim[m]
+            sv = sim[v]
+            if fixo == "1":
+                sm[0] += 3
+                sm[1] += 1
+                sm[2] += 1
+                sm[3] += 1
+                sv[2] -= 1
+            elif fixo == "2":
+                sv[0] += 3
+                sv[1] += 1
+                sv[2] += 1
+                sv[3] += 1
+                sm[2] -= 1
+            else:
+                sm[0] += 1
+                sv[0] += 1
+                sm[3] += 1
+                sv[3] += 1
 
         # 1. Simulação discreta jogo-a-jogo (soma zero + mando real + saldo/gols)
         for m, v, cdf in cdfs_futuros:
