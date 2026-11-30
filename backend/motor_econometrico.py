@@ -10,7 +10,7 @@ Métodos:
 """
 import math
 import statistics
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 
 PESOS_POSICAO = {
