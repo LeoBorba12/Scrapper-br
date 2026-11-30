@@ -74,6 +74,7 @@ export default function OraculoPreditivoView() {
   const [loadingSim, setLoadingSim] = useState(false);
 
   const [projecaoCamp, setProjecaoCamp] = useState([]);
+  const [campMeta, setCampMeta] = useState({ simulacoes: 2500, metodo: 'dixon_coles_jogo_a_jogo', jogosFuturos: 0 });
   const [backtest, setBacktest] = useState([]);
   const [loadingCamp, setLoadingCamp] = useState(false);
   const [shareAberto, setShareAberto] = useState(false);
@@ -132,7 +133,14 @@ export default function OraculoPreditivoView() {
     fetch('/api/oraculo-preditivo/simular-campeonato')
       .then((r) => r.json())
       .then((d) => {
-        if (d.sucesso) setProjecaoCamp(d.projecao || []);
+        if (d.sucesso) {
+          setProjecaoCamp(d.projecao || []);
+          setCampMeta({
+            simulacoes: d.simulacoes || 2500,
+            metodo: d.metodo || 'forca_discreta',
+            jogosFuturos: d.jogos_futuros_usados || 0,
+          });
+        }
         setLoadingCamp(false);
       })
       .catch(() => setLoadingCamp(false));
@@ -598,14 +606,31 @@ export default function OraculoPreditivoView() {
       {/* ================= SUB-ABA 2: PROJEÇÃO DO CAMPEONATO (MONTE CARLO + ECONOMIA) ================= */}
       {subTab === 'campeonato' && (
         <div className="soft-card" style={{ padding: '18px 20px' }}>
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)', margin: '0 0 4px 0' }}>
-            Projeção Monte Carlo — Brasileirão Série A 2026 (1.200 Simulações)
-          </h2>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+            <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+              Projeção Monte Carlo — Brasileirão Série A 2026 ({campMeta.simulacoes.toLocaleString('pt-BR')} Simulações)
+            </h2>
+            <span
+              style={{
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                padding: '4px 10px',
+                borderRadius: '999px',
+                background: campMeta.metodo === 'dixon_coles_jogo_a_jogo' ? 'rgba(90, 103, 62, 0.16)' : 'rgba(133, 87, 59, 0.14)',
+                color: campMeta.metodo === 'dixon_coles_jogo_a_jogo' ? 'var(--accent-olive, #5A673E)' : 'var(--accent-terracotta, #85573B)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              {campMeta.metodo === 'dixon_coles_jogo_a_jogo'
+                ? `Dixon-Coles jogo-a-jogo • ${campMeta.jogosFuturos} confrontos • Critérios CBF`
+                : 'Força discreta • Critérios CBF'}
+            </span>
+          </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 14px 0' }}>
-            Combina o <strong>Prior Estrutural Econômico</strong> (orçamento, SAF e mercado IBGE) com o desempenho em campo (Pi-Ratings + xPTS) para estimar chances finais.
+            Simula cada partida restante pelo modelo <strong>Dixon-Coles</strong> (com mando de campo e soma zero) e ordena a tabela pelos critérios oficiais da CBF (Pontos, Vitórias, Saldo de Gols e Gols Pró).
           </p>
           {loadingCamp ? (
-            <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>Executando 1.200 simulações Monte Carlo...</div>
+            <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>Executando {campMeta.simulacoes.toLocaleString('pt-BR')} simulações Monte Carlo...</div>
           ) : (
             <div style={{ overflowX: 'auto', width: '100%' }}>
               <table className="editorial-table" style={{ width: '100%', fontSize: '0.78rem', tableLayout: 'auto' }}>
@@ -616,7 +641,7 @@ export default function OraculoPreditivoView() {
                     <th style={{ padding: '8px 6px', textAlign: 'right' }}>J</th>
                     <th style={{ padding: '8px 6px', textAlign: 'right' }}>Pts</th>
                     <th style={{ padding: '8px 6px', textAlign: 'right' }}>
-                      <MetricTooltip align="right" label="Proj." what="Pontuação final média nas 1.200 simulações." how="Combina pontos já conquistados + força esperada nas rodadas restantes." />
+                      <MetricTooltip align="right" label="Proj." what={`Pontuação final média nas ${campMeta.simulacoes.toLocaleString('pt-BR')} simulações.`} how="Soma os pontos atuais com os placares simulados jogo a jogo via Dixon-Coles." />
                     </th>
                     <th style={{ padding: '8px 6px', textAlign: 'right' }}>
                       <MetricTooltip align="right" label="Prior" what="Pontuação esperada apenas por orçamento, SAF e mercado IBGE." how="Serve como régua para medir quem está superando ou decepcionando o orçamento." />

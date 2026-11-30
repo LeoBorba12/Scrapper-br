@@ -416,14 +416,75 @@ def simular_partida_api():
         conn.close()
 
 
+_FUTUROS_CACHE = {"ts": 0.0, "jogos": []}
+
+
+def _obter_jogos_futuros_serie_a(norm_to_clube: dict) -> list:
+    """Busca jogos não finalizados da Série A 2026 no FotMob com cache em memória (1h) e fallback seguro."""
+    import json
+    import time
+    import urllib.request
+
+    agora = time.time()
+    if _FUTUROS_CACHE["jogos"] and (agora - _FUTUROS_CACHE["ts"]) < 3600:
+        return _FUTUROS_CACHE["jogos"]
+
+    def _norm_local(nome):
+        import unicodedata
+        s = unicodedata.normalize("NFKD", (nome or "").strip().lower())
+        s = "".join(ch for ch in s if not unicodedata.combining(ch))
+        aliases = {
+            "bragantino": "bragantino",
+            "rb bragantino": "bragantino",
+            "rc bragantino": "bragantino",
+            "red bull bragantino": "bragantino",
+            "athletico-pr": "athletico-pr",
+            "athletico paranaense": "athletico-pr",
+            "atletico-mg": "atletico-mg",
+            "atletico mineiro": "atletico-mg",
+            "vasco da gama": "vasco",
+        }
+        return aliases.get(s, s)
+
+    try:
+        req = urllib.request.Request(
+            "https://www.fotmob.com/api/data/leagues?id=268",
+            headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.fotmob.com/"},
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        all_matches = (payload.get("fixtures") or {}).get("allMatches") or []
+        jogos = []
+        for m in all_matches:
+            st = m.get("status") or {}
+            if st.get("finished") or st.get("cancelled"):
+                continue
+            hm = norm_to_clube.get(_norm_local((m.get("home") or {}).get("name")))
+            aw = norm_to_clube.get(_norm_local((m.get("away") or {}).get("name")))
+            if hm and aw and hm != aw:
+                jogos.append({"mandante": hm, "visitante": aw, "rodada": m.get("round")})
+        if jogos:
+            _FUTUROS_CACHE["ts"] = agora
+            _FUTUROS_CACHE["jogos"] = jogos
+        return jogos
+    except Exception:
+        return list(_FUTUROS_CACHE["jogos"])
+
+
 @oraculo_preditivo_bp.route("/api/oraculo-preditivo/simular-campeonato", methods=["GET"])
 def simular_campeonato_api():
     try:
-        from backend.motor_oraculo_preditivo import simular_campeonato_monte_carlo
+        from backend.motor_oraculo_preditivo import (
+            simular_campeonato_monte_carlo,
+            simular_partida_hibrida,
+        )
         from backend.auth_bridge import vm_auth_request
         from backend.app import SECRET_KEY
     except ImportError:
-        from motor_oraculo_preditivo import simular_campeonato_monte_carlo
+        from motor_oraculo_preditivo import (
+            simular_campeonato_monte_carlo,
+            simular_partida_hibrida,
+        )
         from auth_bridge import vm_auth_request
         from app import SECRET_KEY
 
@@ -452,7 +513,8 @@ def simular_campeonato_api():
         for mr in c.execute(
             """
             SELECT m.clube_id_canonico, COALESCE(dc.nome_exibicao, dc.nome, '') as nome,
-                   m.jogos, m.pontos, m.xpts
+                   m.jogos, m.vitorias, m.gols_pro, m.gols_contra, m.pontos,
+                   m.xg, m.xg_contra, m.xpts, m.field_tilt_pct, m.ppda
             FROM metrica_clube_avancada_2026 m
             LEFT JOIN dim_clube dc ON m.clube_id_canonico = dc.clube_id;
             """
@@ -471,11 +533,18 @@ def simular_campeonato_api():
         except Exception:
             pass
 
+        pi_by_clube = {}
+        for pr in c.execute("SELECT * FROM clube_pi_ratings").fetchall():
+            pi_by_clube[_norm_clube(pr["clube"])] = dict(pr)
+
         rows = []
+        norm_to_clube = {}
+        econ_by_clube = {}
+        proc_by_clube = {}
         for r in c.execute(
             """
             SELECT
-                e.clube, e.cidade, e.uf, e.eh_saf, e.tier_label, e.prior_pontos_estrutural,
+                e.*,
                 COALESCE(p.pi_geral, 0.0) as pi_geral
             FROM clube_contexto_economico e
             LEFT JOIN clube_pi_ratings p ON LOWER(p.clube) = LOWER(e.clube);
@@ -483,17 +552,59 @@ def simular_campeonato_api():
         ).fetchall():
             d = dict(r)
             nk = _norm_clube(d["clube"])
+            norm_to_clube[nk] = d["clube"]
             mc = mc_by_norm.get(nk) or {}
             vm = vm_by_norm.get(nk) or {}
             d["jogos"] = int(vm.get("jogos") or mc.get("jogos") or 0)
             d["pontos"] = int(vm.get("pontos") if vm.get("pontos") is not None else (mc.get("pontos") or 0))
+            d["vitorias"] = int(vm.get("vitorias") if vm.get("vitorias") is not None else (mc.get("vitorias") or 0))
+            d["gols_pro"] = int(vm.get("gols_pro") if vm.get("gols_pro") is not None else (mc.get("gols_pro") or 0))
+            d["gols_contra"] = int(vm.get("gols_contra") if vm.get("gols_contra") is not None else (mc.get("gols_contra") or 0))
+            d["saldo_gols"] = d["gols_pro"] - d["gols_contra"]
             d["xpts"] = float(vm.get("xpts") if vm.get("xpts") is not None else (mc.get("xpts") or 0.0))
             rows.append(d)
+            econ_by_clube[d["clube"]] = d
+            proc_by_clube[d["clube"]] = {
+                "jogos": d["jogos"],
+                "pontos": d["pontos"],
+                "xg": float(vm.get("xg") if vm.get("xg") is not None else (mc.get("xg") or 0.0)),
+                "xg_contra": float(vm.get("xg_contra") if vm.get("xg_contra") is not None else (mc.get("xg_contra") or 0.0)),
+                "xpts": d["xpts"],
+                "field_tilt_pct": float(vm.get("field_tilt_pct") if vm.get("field_tilt_pct") is not None else (mc.get("field_tilt_pct") or 50.0)),
+                "ppda": float(vm.get("ppda") if vm.get("ppda") is not None else (mc.get("ppda") or 12.0)),
+            }
 
-        projecao = simular_campeonato_monte_carlo(rows, n_simulacoes=1200)
+        jogos_futuros_brutos = _obter_jogos_futuros_serie_a(norm_to_clube)
+        jogos_futuros = []
+        for jf in jogos_futuros_brutos:
+            hm = jf["mandante"]
+            aw = jf["visitante"]
+            sim_p = simular_partida_hibrida(
+                mandante=hm,
+                visitante=aw,
+                pi_m=pi_by_clube.get(_norm_clube(hm)) or {"pi_home": 0.0, "pi_away": 0.0, "pi_geral": 0.0, "incerteza_rd": 1.0},
+                pi_v=pi_by_clube.get(_norm_clube(aw)) or {"pi_home": 0.0, "pi_away": 0.0, "pi_geral": 0.0, "incerteza_rd": 1.0},
+                proc_m=proc_by_clube.get(hm),
+                proc_v=proc_by_clube.get(aw),
+                econ_m=econ_by_clube.get(hm),
+                econ_v=econ_by_clube.get(aw),
+                forma_m=_calcular_forma_recente_5(c, hm),
+                forma_v=_calcular_forma_recente_5(c, aw),
+            )
+            jogos_futuros.append({
+                "mandante": hm,
+                "visitante": aw,
+                "lambda_mandante": sim_p["lambda_mandante"],
+                "lambda_visitante": sim_p["lambda_visitante"],
+            })
+
+        n_sim = 2500
+        projecao = simular_campeonato_monte_carlo(rows, n_simulacoes=n_sim, jogos_futuros=jogos_futuros)
         return jsonify({
             "sucesso": True,
-            "simulacoes": 1200,
+            "simulacoes": n_sim,
+            "metodo": "dixon_coles_jogo_a_jogo" if jogos_futuros else "forca_discreta",
+            "jogos_futuros_usados": len(jogos_futuros),
             "projecao": projecao,
         })
     finally:

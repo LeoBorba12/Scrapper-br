@@ -329,14 +329,60 @@ def simular_partida_hibrida(
     }
 
 
+def _dixon_coles_cdf(lh: float, la: float, rho: float = -0.06) -> List[Tuple[float, int, int]]:
+    """Constrói CDF discreta 8x8 (placar -> probabilidade acumulada) com correção Dixon-Coles."""
+    lh = max(0.35, min(3.80, float(lh)))
+    la = max(0.30, min(3.50, float(la)))
+    eh = math.exp(-lh)
+    ea = math.exp(-la)
+    fact = [1, 1, 2, 6, 24, 120, 720, 5040]
+
+    celulas = []
+    tot = 0.0
+    for i in range(8):
+        pi = eh * (lh ** i) / fact[i]
+        for j in range(8):
+            pj = ea * (la ** j) / fact[j]
+            tau = 1.0
+            if i == 0 and j == 0:
+                tau = max(0.1, 1.0 - lh * la * rho)
+            elif i == 0 and j == 1:
+                tau = max(0.1, 1.0 + lh * rho)
+            elif i == 1 and j == 0:
+                tau = max(0.1, 1.0 + la * rho)
+            elif i == 1 and j == 1:
+                tau = max(0.1, 1.0 - rho)
+            p = pi * pj * tau
+            tot += p
+            celulas.append((tot, i, j))
+
+    if tot <= 0.0:
+        return [(1.0, 1, 1)]
+    return [(acc / tot, i, j) for acc, i, j in celulas]
+
+
+def _amostrar_placar_cdf(rng: random.Random, cdf: List[Tuple[float, int, int]]) -> Tuple[int, int]:
+    """Sorteia um placar discreto (gols_mandante, gols_visitante) a partir da CDF Dixon-Coles."""
+    u = rng.random()
+    for acc, gh, ga in cdf:
+        if u <= acc:
+            return gh, ga
+    return cdf[-1][1], cdf[-1][2]
+
+
 def simular_campeonato_monte_carlo(
     clubes_estado: List[Dict[str, Any]],
-    n_simulacoes: int = 1200,
+    n_simulacoes: int = 2500,
     total_rodadas: int = 38,
+    jogos_futuros: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Simulação Monte Carlo (Prior Econômico + Força de Campo) para projetar:
-    Título %, G-4 %, G-6 %, Z-4 % e Pontos Finais Esperados.
+    Simulação Monte Carlo para projetar Título %, G-4 %, G-6 %, Z-4 % e Pontos Finais Esperados.
+
+    Quando `jogos_futuros` é fornecido, executa simulação jogo-a-jogo acoplada ao modelo
+    Dixon-Coles (soma zero entre adversários, mando de campo real e critérios oficiais da CBF:
+    Pontos -> Vitórias -> Saldo de Gols -> Gols Pró). Jogos restantes além da agenda conhecida
+    usam simulação discreta (+3/+1/0) para preservar integridade de pontos e desempates.
     """
     if not clubes_estado:
         return []
@@ -347,34 +393,105 @@ def simular_campeonato_monte_carlo(
         c["clube"]: {"pts_sum": 0.0, "titulo": 0, "g4": 0, "g6": 0, "z4": 0}
         for c in clubes_estado
     }
+    clubes_validos = {c["clube"] for c in clubes_estado}
 
-    # Força latente combinando Pi-Rating + xPTS/jogo + Prior Econômico
-    forcas = {}
+    # Estado base real de cada clube + taxa esperada de pontos por jogo (fallback)
+    base_estado = {}
     for c in clubes_estado:
-        j_atual = max(int(c.get("jogos") or 0), 1)
-        xpts_pj = float(c.get("xpts") or (j_atual * 1.35)) / j_atual
+        nome = c["clube"]
+        j_atual = max(int(c.get("jogos") or 0), 0)
+        j_denom = max(j_atual, 1)
+        xpts_pj = float(c.get("xpts") or (j_denom * 1.35)) / j_denom
         prior_pj = float(c.get("prior_pontos_estrutural") or 50.0) / float(total_rodadas)
         pi_g = float(c.get("pi_geral") or 0.0)
-        # Peso dinâmico: conforme mais jogos são disputados, campo pesa mais que o prior econômico
         w_campo = min(0.80, j_atual / 24.0)
         taxa_esperada_pj = w_campo * xpts_pj + (1.0 - w_campo) * prior_pj + 0.14 * pi_g
-        taxa_esperada_pj = max(0.75, min(2.25, taxa_esperada_pj))
-        forcas[c["clube"]] = (int(c.get("pontos") or 0), max(0, total_rodadas - j_atual), taxa_esperada_pj)
+        taxa_esperada_pj = max(0.65, min(2.35, taxa_esperada_pj))
+
+        # Probabilidades discretas (V/E/D) calibradas pela taxa esperada de pontos/jogo
+        p_emp = 0.26
+        p_vit = max(0.08, min(0.72, (taxa_esperada_pj - p_emp) / 3.0))
+        if p_vit + p_emp > 0.96:
+            p_emp = max(0.10, 0.96 - p_vit)
+
+        gols_pro = int(c.get("gols_pro") or 0)
+        gols_contra = int(c.get("gols_contra") or 0)
+        saldo_gols = int(c["saldo_gols"]) if c.get("saldo_gols") is not None else (gols_pro - gols_contra)
+        base_estado[nome] = {
+            "pts": int(c.get("pontos") or 0),
+            "vit": int(c.get("vitorias") or 0),
+            "sg": saldo_gols,
+            "gp": gols_pro,
+            "j_rest": max(0, total_rodadas - j_atual),
+            "p_vit": p_vit,
+            "p_emp": p_emp,
+        }
+
+    # Pré-computa CDFs Dixon-Coles para os confrontos futuros conhecidos
+    cdfs_futuros = []
+    jogos_agendados_por_clube = {nome: 0 for nome in clubes_validos}
+    for jf in (jogos_futuros or []):
+        m = jf.get("mandante")
+        v = jf.get("visitante")
+        if m in clubes_validos and v in clubes_validos and m != v:
+            lh = float(jf.get("lambda_mandante") or 1.38)
+            la = float(jf.get("lambda_visitante") or 1.00)
+            cdfs_futuros.append((m, v, _dixon_coles_cdf(lh, la)))
+            jogos_agendados_por_clube[m] += 1
+            jogos_agendados_por_clube[v] += 1
 
     for _ in range(n_simulacoes):
-        tabela_sim = []
-        for c in clubes_estado:
-            nome = c["clube"]
-            pts_at, j_rest, taxa_pj = forcas[nome]
-            # Variância binomial/normal realista de pontos restantes (~1.22 pts de dp por jogo)
-            dp_rest = math.sqrt(max(j_rest, 1)) * 1.18
-            pts_finais = pts_at + max(0.0, rng.gauss(j_rest * taxa_pj, dp_rest))
-            tabela_sim.append((nome, pts_finais))
+        sim = {
+            nome: [st["pts"], st["vit"], st["sg"], st["gp"]]
+            for nome, st in base_estado.items()
+        }
 
-        tabela_sim.sort(key=lambda x: x[1], reverse=True)
-        for pos, (nome, pf) in enumerate(tabela_sim, start=1):
+        # 1. Simulação discreta jogo-a-jogo (soma zero + mando real + saldo/gols)
+        for m, v, cdf in cdfs_futuros:
+            gh, ga = _amostrar_placar_cdf(rng, cdf)
+            sm = sim[m]
+            sv = sim[v]
+            sm[2] += (gh - ga)
+            sm[3] += gh
+            sv[2] += (ga - gh)
+            sv[3] += ga
+            if gh > ga:
+                sm[0] += 3
+                sm[1] += 1
+            elif ga > gh:
+                sv[0] += 3
+                sv[1] += 1
+            else:
+                sm[0] += 1
+                sv[0] += 1
+
+        # 2. Fallback discreto para eventuais jogos restantes fora da agenda conhecida
+        for nome, st in base_estado.items():
+            faltam = max(0, st["j_rest"] - jogos_agendados_por_clube.get(nome, 0))
+            if faltam <= 0:
+                continue
+            sc = sim[nome]
+            p_v = st["p_vit"]
+            p_ve = p_v + st["p_emp"]
+            for _j in range(faltam):
+                u = rng.random()
+                if u < p_v:
+                    sc[0] += 3
+                    sc[1] += 1
+                    sc[2] += 1
+                    sc[3] += 1
+                elif u < p_ve:
+                    sc[0] += 1
+
+        # Ordenação pelos critérios oficiais da CBF: Pontos -> Vitórias -> SG -> GP
+        tabela_sim = sorted(
+            sim.items(),
+            key=lambda item: (item[1][0], item[1][1], item[1][2], item[1][3]),
+            reverse=True,
+        )
+        for pos, (nome, vals) in enumerate(tabela_sim, start=1):
             st = stats_acum[nome]
-            st["pts_sum"] += pf
+            st["pts_sum"] += vals[0]
             if pos == 1:
                 st["titulo"] += 1
             if pos <= 4:
