@@ -643,10 +643,10 @@ def coletar_tudo(canon_db, spatial_db, max_players=None, max_matches=None):
 
         live_m = dict(bed_teams_by_fm.get(fid) or {})
         t_meta = cl.get("table_meta") or {}
-        if not live_m.get("jogos") and t_meta.get("jogos"):
+        if t_meta.get("jogos") and int(t_meta["jogos"]) >= int(live_m.get("jogos") or 0):
             live_m["jogos"] = t_meta["jogos"]
-        if t_meta.get("pontos") is not None:
-            live_m.setdefault("pontos", t_meta["pontos"])
+            if t_meta.get("pontos") is not None:
+                live_m["pontos"] = t_meta["pontos"]
 
         s_conn.execute(
             """
