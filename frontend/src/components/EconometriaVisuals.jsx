@@ -162,14 +162,32 @@ export function ClubXptsScatterChart({ clubes = [] }) {
             </g>
           ))}
 
+          {/* Semiplanos sombreados acima/abaixo da diagonal y = x */}
+          <polygon
+            points={`${sx(minVal)},${sy(minVal)} ${sx(minVal)},${sy(maxVal)} ${sx(maxVal)},${sy(maxVal)}`}
+            fill="rgba(110, 178, 86, 0.06)"
+          />
+          <polygon
+            points={`${sx(minVal)},${sy(minVal)} ${sx(maxVal)},${sy(minVal)} ${sx(maxVal)},${sy(maxVal)}`}
+            fill="rgba(217, 138, 78, 0.06)"
+          />
+
           {/* Diagonal y = x (alinhado ao esperado) */}
           <line x1={sx(minVal)} y1={sy(minVal)} x2={sx(maxVal)} y2={sy(maxVal)} stroke="var(--text-muted)" strokeWidth="1.2" strokeDasharray="5 4" />
-          <text x={pad.left + 8} y={pad.top + 14} fill="#22C55E" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">ACIMA DO ESPERADO (+ΔxPTS)</text>
-          <text x={width - pad.right - 8} y={height - pad.bottom - 8} textAnchor="end" fill="#F59E0B" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">SUBVALORIZADO (-ΔxPTS)</text>
+          <text x={pad.left + 8} y={pad.top + 14} fill="#6EB256" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">ACIMA DO ESPERADO (+ΔxPTS)</text>
+          <text x={width - pad.right - 8} y={height - pad.bottom - 8} textAnchor="end" fill="#D98A4E" fontSize="10" fontWeight="700" fontFamily="JetBrains Mono, monospace">SUBVALORIZADO (-ΔxPTS)</text>
 
           {/* Rótulos dos eixos */}
           <text x={pad.left + plotW / 2} y={height - 4} textAnchor="middle" fill="var(--text-secondary)" fontSize="10" fontWeight="700">Pontos Esperados (xPTS)</text>
           <text x={12} y={pad.top + plotH / 2} textAnchor="middle" fill="var(--text-secondary)" fontSize="10" fontWeight="700" transform={`rotate(-90 12 ${pad.top + plotH / 2})`}>Pontos Reais</text>
+
+          {/* Crosshair dinâmico no clube em hover */}
+          {hovered && (
+            <g opacity="0.55">
+              <line x1={sx(Number(hovered.xpts) || 0)} y1={pad.top} x2={sx(Number(hovered.xpts) || 0)} y2={height - pad.bottom} stroke="var(--accent)" strokeWidth="1" strokeDasharray="3 3" />
+              <line x1={pad.left} y1={sy(Number(hovered.pontos) || 0)} x2={width - pad.right} y2={sy(Number(hovered.pontos) || 0)} stroke="var(--accent)" strokeWidth="1" strokeDasharray="3 3" />
+            </g>
+          )}
 
           {/* Pontos dos 20 clubes */}
           {clubes.map((c) => {
@@ -177,7 +195,7 @@ export function ClubXptsScatterChart({ clubes = [] }) {
             const cy = sy(Number(c.pontos) || 0);
             const isOver = (Number(c.delta_xpts) || 0) >= 0;
             const isHov = hovered?.clube_id_canonico === c.clube_id_canonico;
-            const fill = isOver ? '#22C55E' : '#F59E0B';
+            const fill = isOver ? '#6EB256' : '#D98A4E';
             return (
               <g
                 key={c.clube_id_canonico}
@@ -185,8 +203,9 @@ export function ClubXptsScatterChart({ clubes = [] }) {
                 onMouseEnter={() => setHovered(c)}
                 onMouseLeave={() => setHovered(null)}
               >
-                <circle cx={cx} cy={cy} r={isHov ? 7 : 5} fill={fill} stroke="#0B0E11" strokeWidth="1.5" />
-                <text x={cx + 7} y={cy + 3} fill={isHov ? '#FFFFFF' : 'var(--text-secondary)'} fontSize={isHov ? '10' : '9'} fontWeight={isHov ? '800' : '600'} fontFamily="JetBrains Mono, monospace">
+                {isHov && <circle cx={cx} cy={cy} r={11} fill={fill} fillOpacity="0.22" />}
+                <circle cx={cx} cy={cy} r={isHov ? 7 : 5} fill={fill} stroke="#141310" strokeWidth="1.5" />
+                <text x={cx + 8} y={cy + 3} fill={isHov ? 'var(--text-primary)' : 'var(--text-secondary)'} fontSize={isHov ? '10.5' : '9'} fontWeight={isHov ? '800' : '600'} fontFamily="JetBrains Mono, monospace">
                   {c.sigla || (c.nome || '').slice(0, 3).toUpperCase()}
                 </text>
               </g>
@@ -221,11 +240,12 @@ export function ClubXptsScatterChart({ clubes = [] }) {
   );
 }
 
-const _CORES_LINHAS = ['#22C55E', '#38BDF8', '#F59E0B', '#F472B6'];
+const _CORES_LINHAS = ['#6EB256', '#D98A4E', '#5DA9E9', '#E06D6D'];
 
 export function EvolucaoTabelaChart({ clubes = [] }) {
   const [selecionados, setSelecionados] = useState([]);
   const [modo, setModo] = useState('pontos'); // 'pontos' | 'posicao'
+  const [rodadaHover, setRodadaHover] = useState(null);
 
   const ativos = selecionados.length > 0
     ? clubes.filter((c) => selecionados.includes(c.clube_id_canonico))
@@ -247,8 +267,8 @@ export function EvolucaoTabelaChart({ clubes = [] }) {
   const maxPts = Math.max(...ativos.flatMap((c) => (c.serie || []).map((s) => s.pontos)), 10);
 
   const width = 680;
-  const height = 240;
-  const pad = { top: 20, right: 24, bottom: 32, left: 42 };
+  const height = 250;
+  const pad = { top: 20, right: 48, bottom: 32, left: 42 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
@@ -261,8 +281,17 @@ export function EvolucaoTabelaChart({ clubes = [] }) {
   };
 
   const yTicks = modo === 'posicao'
-    ? [1, 5, 10, 15, 20]
+    ? [1, 4, 10, 17, 20]
     : [0, Math.round(maxPts * 0.33), Math.round(maxPts * 0.66), maxPts];
+
+  const handleSvgMove = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width) return;
+    const relX = ((e.clientX - rect.left) / rect.width) * width;
+    const frac = Math.max(0, Math.min(1, (relX - pad.left) / Math.max(plotW, 1)));
+    const jogoIdx = Math.max(1, Math.min(maxJogos, Math.round(1 + frac * (maxJogos - 1))));
+    setRodadaHover(jogoIdx);
+  };
 
   return (
     <div style={{ marginBottom: '20px' }}>
@@ -327,7 +356,22 @@ export function EvolucaoTabelaChart({ clubes = [] }) {
       </div>
 
       <div style={{ width: '100%', overflowX: 'auto', backgroundColor: 'var(--surface-sidebar)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-control)', padding: '8px' }}>
-        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', maxHeight: '250px', display: 'block' }}>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          style={{ width: '100%', maxHeight: '260px', display: 'block', cursor: 'crosshair' }}
+          onMouseMove={handleSvgMove}
+          onMouseLeave={() => setRodadaHover(null)}
+        >
+          {/* Faixas semânticas G-4 e Z-4 no modo Colocação */}
+          {modo === 'posicao' && (
+            <g>
+              <rect x={pad.left} y={sy(1)} width={plotW} height={sy(4) - sy(1)} fill="rgba(110, 178, 86, 0.10)" />
+              <text x={pad.left + 6} y={sy(1) + 11} fill="#6EB256" fontSize="8.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">G-4 LIBERTADORES</text>
+              <rect x={pad.left} y={sy(17)} width={plotW} height={sy(20) - sy(17)} fill="rgba(224, 109, 109, 0.11)" />
+              <text x={pad.left + 6} y={sy(20) - 4} fill="#E06D6D" fontSize="8.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">Z-4 REBAIXAMENTO</text>
+            </g>
+          )}
+
           {yTicks.map((t) => (
             <g key={t}>
               <line x1={pad.left} y1={sy(t)} x2={width - pad.right} y2={sy(t)} stroke="var(--border-subtle)" strokeDasharray="3 3" />
@@ -336,8 +380,13 @@ export function EvolucaoTabelaChart({ clubes = [] }) {
               </text>
             </g>
           ))}
+
+          {rodadaHover && (
+            <line x1={sx(rodadaHover)} y1={pad.top} x2={sx(rodadaHover)} y2={height - pad.bottom} stroke="var(--accent)" strokeWidth="1" strokeDasharray="3 3" opacity="0.7" />
+          )}
+
           <text x={pad.left + plotW / 2} y={height - 4} textAnchor="middle" fill="var(--text-secondary)" fontSize="10" fontWeight="700">
-            Jogos Catalogados na Série A 2026 (1 a {maxJogos})
+            Jogos Catalogados na Série A 2026 (1 a {maxJogos}) — passe o mouse para inspecionar rodada
           </text>
           {ativos.map((clube, idx) => {
             const cor = _CORES_LINHAS[idx % _CORES_LINHAS.length];
@@ -347,15 +396,67 @@ export function EvolucaoTabelaChart({ clubes = [] }) {
               .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${sx(pt.jogo).toFixed(1)} ${sy(modo === 'posicao' ? (pt.posicao || 10) : pt.pontos).toFixed(1)}`)
               .join(' ');
             const ult = serie[serie.length - 1];
+            const hovPt = rodadaHover ? serie.find((pt) => pt.jogo === rodadaHover) : null;
+            const sigla = clube.sigla || clube.nome.slice(0, 3).toUpperCase();
             return (
               <g key={clube.clube_id_canonico}>
                 <path d={d} fill="none" stroke={cor} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-                <circle cx={sx(ult.jogo)} cy={sy(modo === 'posicao' ? (ult.posicao || 10) : ult.pontos)} r="4" fill={cor} />
+                <circle cx={sx(ult.jogo)} cy={sy(modo === 'posicao' ? (ult.posicao || 10) : ult.pontos)} r="3.8" fill={cor} stroke="#141310" strokeWidth="1.2" />
+                <text
+                  x={sx(ult.jogo) + 6}
+                  y={sy(modo === 'posicao' ? (ult.posicao || 10) : ult.pontos) + 3}
+                  fill={cor}
+                  fontSize="9"
+                  fontWeight="800"
+                  fontFamily="JetBrains Mono, monospace"
+                >
+                  {sigla}
+                </text>
+                {hovPt && (
+                  <circle
+                    cx={sx(hovPt.jogo)}
+                    cy={sy(modo === 'posicao' ? (hovPt.posicao || 10) : hovPt.pontos)}
+                    r="5.2"
+                    fill={cor}
+                    stroke="#F1E8DE"
+                    strokeWidth="1.5"
+                  />
+                )}
               </g>
             );
           })}
         </svg>
       </div>
+
+      {rodadaHover && (
+        <div
+          className="font-mono"
+          style={{
+            marginTop: '8px',
+            padding: '8px 12px',
+            borderRadius: 'var(--radius-control)',
+            backgroundColor: 'var(--surface-raised)',
+            border: '1px solid var(--border-subtle)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '14px',
+            alignItems: 'center',
+            fontSize: '0.74rem'
+          }}
+        >
+          <strong style={{ color: 'var(--text-primary)' }}>Jogo #{rodadaHover}</strong>
+          {ativos.map((clube, idx) => {
+            const cor = _CORES_LINHAS[idx % _CORES_LINHAS.length];
+            const pt = (clube.serie || []).find((s) => s.jogo === rodadaHover);
+            if (!pt) return null;
+            return (
+              <span key={clube.clube_id_canonico} style={{ color: 'var(--text-secondary)' }}>
+                <strong style={{ color: cor }}>{clube.sigla || clube.nome.slice(0, 3).toUpperCase()}</strong>: {pt.pontos} pts ({pt.posicao}º)
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

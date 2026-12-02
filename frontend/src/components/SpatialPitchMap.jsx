@@ -1,9 +1,102 @@
 import React, { useState, useMemo } from 'react';
-import { Flame, Target, Compass, Layers, Info, Box, Eye } from 'lucide-react';
+import { Flame, Target, Compass, Layers, Info, Box, Eye, Grid } from 'lucide-react';
 import SpatialPitch3D from './SpatialPitch3D';
 
 /**
- * SpatialPitchMap - Gramado Oficial FIFA (105x68m) com Heatmap, Shotmap (xG) e Telemetria Tática
+ * Gera uma imagem PNG dataURL de alta suavidade via Kernel Density Estimation (KDE) Gaussiano
+ * com paleta térmica perceptual calibrada para gramado tático escuro.
+ */
+function gerarHeatmapKdeDataUrl(pontos) {
+  if (typeof document === 'undefined' || !pontos || pontos.length === 0) return null;
+  const W = 210;
+  const H = 136;
+  const density = new Float32Array(W * H);
+  const sigma = 11.5;
+  const twoSigmaSq = 2 * sigma * sigma;
+  const radius = Math.ceil(sigma * 2.8);
+
+  for (let p = 0; p < pontos.length; p++) {
+    const pt = pontos[p];
+    const xPct = Math.max(0, Math.min(100, Number(pt.x) || 0));
+    const yPct = Math.max(0, Math.min(100, Number(pt.y) || 0));
+    const cx = (xPct / 100) * (W - 1);
+    const cy = (yPct / 100) * (H - 1);
+    const weight = Math.max(0.2, Number(pt.peso || pt.weight || 1));
+
+    const minX = Math.max(0, Math.floor(cx - radius));
+    const maxX = Math.min(W - 1, Math.ceil(cx + radius));
+    const minY = Math.max(0, Math.floor(cy - radius));
+    const maxY = Math.min(H - 1, Math.ceil(cy + radius));
+
+    for (let y = minY; y <= maxY; y++) {
+      const dy = y - cy;
+      const dySq = dy * dy;
+      const rowOff = y * W;
+      for (let x = minX; x <= maxX; x++) {
+        const dx = x - cx;
+        const dSq = dx * dx + dySq;
+        if (dSq <= radius * radius) {
+          density[rowOff + x] += weight * Math.exp(-dSq / twoSigmaSq);
+        }
+      }
+    }
+  }
+
+  let maxVal = 0;
+  for (let i = 0; i < density.length; i++) {
+    if (density[i] > maxVal) maxVal = density[i];
+  }
+  if (maxVal <= 0) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const imgData = ctx.createImageData(W, H);
+  const data = imgData.data;
+
+  // Stops RGB perceptuais: oliva-esmeralda -> âmbar -> laranja-terracota -> carmesim -> marfim quente
+  const stops = [
+    [0.06, 74, 158, 92, 0],
+    [0.24, 110, 178, 86, 135],
+    [0.48, 234, 179, 8, 195],
+    [0.70, 234, 88, 12, 225],
+    [0.88, 220, 38, 38, 240],
+    [1.00, 254, 240, 138, 248],
+  ];
+
+  for (let i = 0; i < density.length; i++) {
+    const raw = density[i] / maxVal;
+    if (raw < 0.06) continue;
+    const t = Math.pow(raw, 0.80);
+
+    let r = 0, g = 0, b = 0, a = 0;
+    for (let s = 0; s < stops.length - 1; s++) {
+      const s0 = stops[s];
+      const s1 = stops[s + 1];
+      if (t >= s0[0] && t <= s1[0]) {
+        const f = (t - s0[0]) / Math.max(0.0001, s1[0] - s0[0]);
+        r = s0[1] + (s1[1] - s0[1]) * f;
+        g = s0[2] + (s1[2] - s0[2]) * f;
+        b = s0[3] + (s1[3] - s0[3]) * f;
+        a = s0[4] + (s1[4] - s0[4]) * f;
+        break;
+      }
+    }
+    const o = i * 4;
+    data[o] = r;
+    data[o + 1] = g;
+    data[o + 2] = b;
+    data[o + 3] = a;
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * SpatialPitchMap - Gramado Oficial FIFA (105x68m) com Heatmap KDE Real, Shotmap (xG) e Telemetria Tática
  * Conformidade com Padrões Editoriais FutStats 2026 (Temas Areia & Carvão, WCAG 2.2 AA)
  */
 export default function SpatialPitchMap({
@@ -17,6 +110,7 @@ export default function SpatialPitchMap({
   const [perspectiva, setPerspectiva] = useState('2d'); // '2d' | '3d'
   const [hoveredShot, setHoveredShot] = useState(null);
   const [mostrarCentroide, setMostrarCentroide] = useState(true);
+  const [mostrarGradeTatica, setMostrarGradeTatica] = useState(false);
 
   // ============================================================================
   // 1. SANITIZAÇÃO DE ENTRADA
@@ -30,38 +124,9 @@ export default function SpatialPitchMap({
   }, [heatmap]);
 
   // ============================================================================
-  // 2. CÁLCULO DA GRADE DE DENSIDADE (BINNING 15x10 PARA O HEATMAP)
+  // 2. HEATMAP KDE CONTÍNUO EM CANVAS (ALTA RESOLUÇÃO)
   // ============================================================================
-  const gradeCalor = useMemo(() => {
-    const cols = 15;
-    const rows = 10;
-    const cellW = 105 / cols;
-    const cellH = 68 / rows;
-    const grid = Array.from({ length: cols * rows }, (_, i) => ({
-      col: i % cols,
-      row: Math.floor(i / cols),
-      x: (i % cols) * cellW + cellW / 2,
-      y: Math.floor(i / cols) * cellH + cellH / 2,
-      count: 0
-    }));
-
-    calorValido.forEach((pt) => {
-      const xPct = Math.max(0, Math.min(99.9, Number(pt.x) || 0));
-      const yPct = Math.max(0, Math.min(99.9, Number(pt.y) || 0));
-      const c = Math.floor((xPct / 100) * cols);
-      const r = Math.floor((yPct / 100) * rows);
-      const idx = r * cols + c;
-      if (grid[idx]) grid[idx].count += 1;
-    });
-
-    const maxCount = Math.max(...grid.map((g) => g.count), 1);
-    return grid
-      .filter((g) => g.count > 0)
-      .map((g) => ({
-        ...g,
-        intensidade: g.count / maxCount
-      }));
-  }, [calorValido]);
+  const heatmapKdeUrl = useMemo(() => gerarHeatmapKdeDataUrl(calorValido), [calorValido]);
 
   // Estatísticas de chutes
   const statsMapa = useMemo(() => {
@@ -232,6 +297,31 @@ export default function SpatialPitchMap({
           >
             🎯 Centroide
           </button>
+
+          {perspectiva === '2d' && (
+            <button
+              type="button"
+              onClick={() => setMostrarGradeTatica((v) => !v)}
+              className="touch-tactile"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '4px 8px',
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                borderRadius: 'var(--radius-control)',
+                border: '1px solid var(--border-subtle)',
+                backgroundColor: mostrarGradeTatica ? 'var(--surface-card)' : 'transparent',
+                color: mostrarGradeTatica ? 'var(--accent)' : 'var(--text-muted)',
+                cursor: 'pointer'
+              }}
+              title="Exibir grade tática de 18 zonas (terços e corredores)"
+            >
+              <Grid size={12} />
+              18 Zonas
+            </button>
+          )}
         </div>
       </div>
 
@@ -261,56 +351,35 @@ export default function SpatialPitchMap({
           />
         </div>
       ) : (
-        /* CONTAINER DO GRAMADO SVG 2D */
+        /* CONTAINER DO GRAMADO SVG 2D COM KDE CONTÍNUO */
         <div
           style={{
             position: 'relative',
             width: '100%',
-            backgroundColor: 'var(--surface-raised)',
-            border: '1px solid var(--border-subtle)',
+            backgroundColor: '#0F1E15',
+            border: '1px solid var(--border-strong)',
             borderRadius: 'var(--radius-panel)',
-            padding: '10px',
-            overflow: 'hidden'
+            padding: '12px 12px 10px',
+            overflow: 'hidden',
+            boxShadow: 'inset 0 2px 12px rgba(0,0,0,0.45)'
           }}
         >
         <svg
           viewBox="-4 -4 113 76"
           style={{ width: '100%', height: 'auto', display: 'block' }}
           role="img"
-          aria-label="Mapa espacial de calor e finalizações no gramado de futebol"
+          aria-label="Mapa espacial de calor KDE e finalizações no gramado de futebol"
         >
           <defs>
-            {/* Filtro de Desfoque Gaussiano para Suavização do Mapa de Calor */}
-            <filter id="heatmap-blur" x="-30%" y="-30%" width="160%" height="160%">
-              <feGaussianBlur stdDeviation="3.8" />
-            </filter>
-
-            {/* Gradiente Radial com Stops de Alta Densidade Térmica */}
-            <radialGradient id="heat-spot-high">
-              <stop offset="0%" stopColor="#DC2626" stopOpacity="0.95" />
-              <stop offset="35%" stopColor="#EA580C" stopOpacity="0.75" />
-              <stop offset="65%" stopColor="#D97706" stopOpacity="0.45" />
-              <stop offset="90%" stopColor="#5A673E" stopOpacity="0.15" />
-              <stop offset="100%" stopColor="#5A673E" stopOpacity="0" />
-            </radialGradient>
-
-            <radialGradient id="heat-spot-med">
-              <stop offset="0%" stopColor="#EA580C" stopOpacity="0.85" />
-              <stop offset="45%" stopColor="#D97706" stopOpacity="0.55" />
-              <stop offset="85%" stopColor="#5A673E" stopOpacity="0.20" />
-              <stop offset="100%" stopColor="#5A673E" stopOpacity="0" />
-            </radialGradient>
-
-            <radialGradient id="heat-spot-low">
-              <stop offset="0%" stopColor="#D97706" stopOpacity="0.70" />
-              <stop offset="60%" stopColor="#5A673E" stopOpacity="0.35" />
-              <stop offset="100%" stopColor="#5A673E" stopOpacity="0" />
-            </radialGradient>
-
             {/* Clip Path dos limites do campo (105x68) */}
             <clipPath id="pitch-clip">
-              <rect x="0" y="0" width="105" height="68" rx="1.5" />
+              <rect x="0" y="0" width="105" height="68" rx="1.2" />
             </clipPath>
+            <linearGradient id="pitch-turf-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#14291D" />
+              <stop offset="50%" stopColor="#183222" />
+              <stop offset="100%" stopColor="#13261B" />
+            </linearGradient>
           </defs>
 
           {/* ================= 1. FUNDO E FAIXAS DO GRAMADO ================= */}
@@ -319,13 +388,13 @@ export default function SpatialPitchMap({
             y="0"
             width="105"
             height="68"
-            rx="1.5"
-            fill="var(--surface-panel)"
-            stroke="var(--border-strong)"
-            strokeWidth="0.6"
+            rx="1.2"
+            fill="url(#pitch-turf-grad)"
+            stroke="rgba(241, 232, 222, 0.42)"
+            strokeWidth="0.55"
           />
 
-          {/* Faixas verticais de corte de grama */}
+          {/* Faixas verticais sutis de corte de grama */}
           {[1, 3, 5, 7, 9].map((i) => (
             <rect
               key={i}
@@ -333,68 +402,81 @@ export default function SpatialPitchMap({
               y="0"
               width={105 / 10}
               height="68"
-              fill="var(--surface-raised)"
-              fillOpacity="0.45"
+              fill="#21402D"
+              fillOpacity="0.34"
             />
           ))}
 
-          {/* ================= 2. CAMADA DE HEATMAP (BORRADA) ================= */}
-          {(modo === 'ambos' || modo === 'heatmap') && (
-            <g clipPath="url(#pitch-clip)" filter="url(#heatmap-blur)">
-              {gradeCalor.map((celula, idx) => {
-                const gradId = celula.intensidade > 0.65 
-                  ? 'url(#heat-spot-high)' 
-                  : celula.intensidade > 0.35 
-                  ? 'url(#heat-spot-med)' 
-                  : 'url(#heat-spot-low)';
-                return (
-                  <circle
-                    key={idx}
-                    cx={celula.x}
-                    cy={celula.y}
-                    r={6 + celula.intensidade * 8}
-                    fill={gradId}
-                    opacity={Math.min(0.95, 0.40 + celula.intensidade * 0.55)}
-                  />
-                );
-              })}
+          {/* ================= 2. CAMADA DE HEATMAP KDE CONTÍNUO ================= */}
+          {(modo === 'ambos' || modo === 'heatmap') && heatmapKdeUrl && (
+            <g clipPath="url(#pitch-clip)">
+              <image
+                href={heatmapKdeUrl}
+                x="0"
+                y="0"
+                width="105"
+                height="68"
+                preserveAspectRatio="none"
+                opacity="0.92"
+                style={{ imageRendering: 'auto' }}
+              />
+            </g>
+          )}
+
+          {/* ================= 2b. GRADE TÁTICA OPCIONAL (18 ZONAS) ================= */}
+          {mostrarGradeTatica && (
+            <g clipPath="url(#pitch-clip)" stroke="rgba(241, 232, 222, 0.22)" strokeWidth="0.32" strokeDasharray="1.5,1.5">
+              {/* Terços e divisões longitudinais (6 colunas) */}
+              {[17.5, 35, 70, 87.5].map((xLine) => (
+                <line key={`vx-${xLine}`} x1={xLine} y1="0" x2={xLine} y2="68" />
+              ))}
+              {/* Corredores horizontais (3 faixas) */}
+              {[13.84, 54.16].map((yLine) => (
+                <line key={`hy-${yLine}`} x1="0" y1={yLine} x2="105" y2={yLine} />
+              ))}
             </g>
           )}
 
           {/* ================= 3. LINHAS OFICIAIS DO CAMPO (FIFA 105x68) ================= */}
-          <g stroke="var(--border-strong)" strokeWidth="0.45" fill="none">
+          <g stroke="rgba(241, 232, 222, 0.55)" strokeWidth="0.45" fill="none">
             {/* Linha de Meio-Campo e Círculo Central */}
             <line x1="52.5" y1="0" x2="52.5" y2="68" />
             <circle cx="52.5" cy="34" r="9.15" />
-            <circle cx="52.5" cy="34" r="0.6" fill="var(--border-strong)" />
+            <circle cx="52.5" cy="34" r="0.6" fill="rgba(241, 232, 222, 0.7)" />
 
             {/* Grande Área Esquerda (Defesa) */}
             <rect x="0" y="13.84" width="16.5" height="40.32" />
             <rect x="0" y="24.84" width="5.5" height="18.32" />
-            <circle cx="11" cy="34" r="0.5" fill="var(--border-strong)" />
+            <circle cx="11" cy="34" r="0.5" fill="rgba(241, 232, 222, 0.7)" />
             <path d="M 16.5 26.7 A 9.15 9.15 0 0 1 16.5 41.3" />
 
             {/* Grande Área Direita (Ataque) */}
             <rect x="88.5" y="13.84" width="16.5" height="40.32" />
             <rect x="99.5" y="24.84" width="5.5" height="18.32" />
-            <circle cx="94" cy="34" r="0.5" fill="var(--border-strong)" />
+            <circle cx="94" cy="34" r="0.5" fill="rgba(241, 232, 222, 0.7)" />
             <path d="M 88.5 26.7 A 9.15 9.15 0 0 0 88.5 41.3" />
 
-            {/* Balizas (Gols) */}
-            <rect x="-2" y="30.34" width="2" height="7.32" strokeWidth="0.5" />
-            <rect x="105" y="30.34" width="2" height="7.32" strokeWidth="0.5" />
+            {/* Arcos de escanteio */}
+            <path d="M 1.4 0 A 1.4 1.4 0 0 1 0 1.4" />
+            <path d="M 103.6 0 A 1.4 1.4 0 0 0 105 1.4" />
+            <path d="M 0 66.6 A 1.4 1.4 0 0 1 1.4 68" />
+            <path d="M 105 66.6 A 1.4 1.4 0 0 0 103.6 68" />
+
+            {/* Balizas (Gols) com preenchimento sutil de rede */}
+            <rect x="-2" y="30.34" width="2" height="7.32" fill="rgba(241, 232, 222, 0.08)" strokeWidth="0.55" />
+            <rect x="105" y="30.34" width="2" height="7.32" fill="rgba(241, 232, 222, 0.08)" strokeWidth="0.55" />
           </g>
 
           {/* Indicador de Direção de Ataque */}
-          <g opacity="0.65">
+          <g opacity="0.72">
             <text
               x="52.5"
-              y="66"
+              y="66.2"
               textAnchor="middle"
-              fontSize="2.2"
-              fontWeight="600"
-              fill="var(--text-muted)"
-              style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.08em' }}
+              fontSize="2.1"
+              fontWeight="700"
+              fill="#D6CFC4"
+              style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.1em' }}
             >
               DIREÇÃO DO ATAQUE ➔
             </text>
@@ -403,50 +485,26 @@ export default function SpatialPitchMap({
           {/* ================= 4. MARCADOR DE CENTROIDE MÉDIO TÁTICO ================= */}
           {mostrarCentroide && (
             <g clipPath="url(#pitch-clip)">
-              {/* Anel Pulsante Externo */}
               <circle
                 cx={telem.cxMetros}
                 cy={telem.cyMetros}
                 r="3.8"
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="0.6"
+                fill="rgba(241, 232, 222, 0.12)"
+                stroke="#F1E8DE"
+                strokeWidth="0.55"
                 strokeDasharray="1.2,0.8"
-                opacity="0.85"
+                opacity="0.92"
               />
-              {/* Mira Central */}
-              <circle
-                cx={telem.cxMetros}
-                cy={telem.cyMetros}
-                r="1.2"
-                fill="var(--accent)"
-              />
-              {/* Cruz de Alinhamento */}
-              <line
-                x1={telem.cxMetros - 5}
-                y1={telem.cyMetros}
-                x2={telem.cxMetros + 5}
-                y2={telem.cyMetros}
-                stroke="var(--accent)"
-                strokeWidth="0.35"
-                opacity="0.7"
-              />
-              <line
-                x1={telem.cxMetros}
-                y1={telem.cyMetros - 5}
-                x2={telem.cxMetros}
-                y2={telem.cyMetros + 5}
-                stroke="var(--accent)"
-                strokeWidth="0.35"
-                opacity="0.7"
-              />
+              <circle cx={telem.cxMetros} cy={telem.cyMetros} r="1.2" fill="#FEF08A" stroke="#14291D" strokeWidth="0.35" />
+              <line x1={telem.cxMetros - 5} y1={telem.cyMetros} x2={telem.cxMetros + 5} y2={telem.cyMetros} stroke="#F1E8DE" strokeWidth="0.35" opacity="0.75" />
+              <line x1={telem.cxMetros} y1={telem.cyMetros - 5} x2={telem.cxMetros} y2={telem.cyMetros + 5} stroke="#F1E8DE" strokeWidth="0.35" opacity="0.75" />
               <text
                 x={telem.cxMetros}
                 y={telem.cyMetros - 5.5}
                 textAnchor="middle"
                 fontSize="2.1"
                 fontWeight="800"
-                fill="var(--text-primary)"
+                fill="#FEF08A"
                 style={{ fontFamily: 'var(--font-mono)' }}
               >
                 {telem.cxMetros}m
@@ -461,22 +519,13 @@ export default function SpatialPitchMap({
                 const cx = chute.x_metros != null ? Number(chute.x_metros) : (Number(chute.x_origem || 85) / 100) * 105;
                 const cy = chute.y_metros != null ? Number(chute.y_metros) : (Number(chute.y_origem || 50) / 100) * 68;
                 const xg = Math.max(0.03, Number(chute.xg) || 0.1);
-                const raio = Math.min(4.2, Math.max(1.4, Math.sqrt(xg) * 4.5));
+                const raio = Math.min(4.2, Math.max(1.45, Math.sqrt(xg) * 4.6));
 
                 const isGol = chute.resultado === 'goal';
                 const isSalvo = chute.resultado === 'save';
 
-                const fillCor = isGol
-                  ? 'var(--positive)'
-                  : isSalvo
-                  ? 'var(--accent)'
-                  : 'var(--surface-card)';
-
-                const strokeCor = isGol
-                  ? 'var(--surface-card)'
-                  : isSalvo
-                  ? 'var(--surface-card)'
-                  : 'var(--negative)';
+                const fillCor = isGol ? '#34D399' : isSalvo ? '#F59E0B' : 'rgba(241, 232, 222, 0.28)';
+                const strokeCor = isGol ? '#FEF08A' : isSalvo ? '#14291D' : '#F1E8DE';
 
                 return (
                   <g
@@ -489,11 +538,11 @@ export default function SpatialPitchMap({
                       <circle
                         cx={cx}
                         cy={cy}
-                        r={raio + 1.4}
-                        fill="none"
-                        stroke="var(--positive)"
-                        strokeWidth="0.4"
-                        strokeDasharray="1,0.8"
+                        r={raio + 1.5}
+                        fill="rgba(52, 211, 153, 0.22)"
+                        stroke="#FEF08A"
+                        strokeWidth="0.42"
+                        strokeDasharray="1.1,0.8"
                       />
                     )}
 
@@ -502,9 +551,9 @@ export default function SpatialPitchMap({
                       cy={cy}
                       r={raio}
                       fill={fillCor}
-                      fillOpacity={isGol ? 0.95 : 0.82}
+                      fillOpacity={isGol ? 0.96 : isSalvo ? 0.88 : 0.72}
                       stroke={strokeCor}
-                      strokeWidth="0.55"
+                      strokeWidth={isGol ? '0.65' : '0.5'}
                     />
                   </g>
                 );
@@ -512,6 +561,47 @@ export default function SpatialPitchMap({
             </g>
           )}
         </svg>
+
+        {/* LEGENDA TÉRMICA CONTÍNUA + SHOTMAP */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+            marginTop: '8px',
+            paddingTop: '8px',
+            borderTop: '1px solid rgba(241, 232, 222, 0.12)',
+            fontSize: '0.68rem',
+            color: '#C7BFB2'
+          }}
+        >
+          {(modo === 'ambos' || modo === 'heatmap') && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span className="font-mono" style={{ opacity: 0.85 }}>Densidade:</span>
+              <span>Baixa</span>
+              <div
+                style={{
+                  width: '104px',
+                  height: '7px',
+                  borderRadius: '999px',
+                  background: 'linear-gradient(90deg, rgba(74,158,92,0.5) 0%, #6EB256 24%, #EAB308 50%, #EA580C 72%, #DC2626 88%, #FEF08A 100%)',
+                  border: '1px solid rgba(241, 232, 222, 0.22)'
+                }}
+              />
+              <span>Pico</span>
+            </div>
+          )}
+          {(modo === 'ambos' || modo === 'shotmap') && (
+            <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span><span style={{ color: '#34D399' }}>●</span> Gol</span>
+              <span><span style={{ color: '#F59E0B' }}>●</span> Defendido</span>
+              <span><span style={{ color: '#F1E8DE' }}>○</span> Fora / Bloq.</span>
+              <span style={{ opacity: 0.75 }}>(Tamanho = xG)</span>
+            </div>
+          )}
+        </div>
 
         {/* TOOLTIP FLUTUANTE AO PASSAR O MOUSE EM UM CHUTE */}
         {hoveredShot && (
